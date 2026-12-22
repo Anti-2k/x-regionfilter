@@ -261,7 +261,7 @@ with remote debugging.
 ## Build and release
 
 ```sh
-web-ext lint --self-hosted    # keep at 0 errors / 0 warnings
+web-ext lint --self-hosted    # 0 errors, only the one Android warning below
 web-ext build                 # -> web-ext-artifacts/
 ```
 
@@ -276,8 +276,13 @@ files, so those still show their old number in Firefox), and anything older was
 removed. AMO keeps every number it has seen: 1.0.0 to 1.0.3, 2.0.0 and 3.0.0
 can't be signed again, so skip them when the numbering gets there.
 
-`gecko.strict_min_version` must stay ≥ 140.0 and `gecko_android` ≥ 142.0
-for `data_collection_permissions`; `world: "MAIN"` content scripts need ≥ 128.
+`gecko.strict_min_version` must stay ≥ 140.0 for `data_collection_permissions`;
+`world: "MAIN"` content scripts need ≥ 128.
+
+**Desktop only.** Firefox for Android was dropped in 1.1.2: no `gecko_android`
+key. The linter then assumes Android 140 and warns
+`KEY_FIREFOX_ANDROID_UNSUPPORTED_BY_MIN_VERSION`; that one is expected. Silencing
+it would mean putting the key back or requiring Firefox 142 on desktop.
 
 ## Things that look like bugs but aren't
 

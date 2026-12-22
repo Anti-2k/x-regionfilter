@@ -25,7 +25,7 @@ like any normal extension.
 **Load Temporary Add-on…** → pick `manifest.json`. This disappears every time you
 close Firefox — it's for testing, not for living with.
 
-Needs Firefox 140 or newer (Firefox for Android 142+).
+Needs Firefox 140 or newer on a computer. Firefox for Android isn't supported.
 
 ---
 

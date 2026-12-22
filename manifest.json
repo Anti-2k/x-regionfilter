@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Regionfilter for X",
   "short_name": "Regionfilter",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Unlists tweets whose author is based in a country or region you don't want to see. Nothing is blocked — direct links still work.",
   "browser_specific_settings": {
     "gecko": {
@@ -16,9 +16,6 @@
           "websiteContent"
         ]
       }
-    },
-    "gecko_android": {
-      "strict_min_version": "142.0"
     }
   },
   "permissions": [
