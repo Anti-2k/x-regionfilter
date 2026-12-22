@@ -87,8 +87,9 @@ X allows **about 50 of those lookups every 15 minutes**. So:
   so it doesn't flash past before hiding.
 - When the 50 are used up, new authors show normally until X resets the count.
   They get filtered once they've been looked up.
-- Opening someone's About page yourself also teaches the extension about them,
-  at no cost.
+- Opening someone's About page from their profile also teaches the extension
+  about them, without a second lookup. (Going straight to its address doesn't:
+  X sends that page ready-made.)
 
 The first sessions on a fresh install are the patchiest. It fills in quickly.
 

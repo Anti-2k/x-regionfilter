@@ -5,6 +5,11 @@
   display: none !important;
 }
 
+/* X's list ignores a row that measures 0 high and leaves its old space open. */
+li[data-index]:has([data-tbr="hidden"]) {
+  min-height: 1px;
+}
+
 /* Held blank for a moment while the author is looked up, so a tweet that is
    about to be unlisted doesn't flash into view first. */
 html[data-tbr-hold="1"] [data-tbr="pending"] {
@@ -16,7 +21,7 @@ html[data-tbr-hold="1"] [data-tbr="pending"] {
   display: none !important;
 }
 
-[data-tbr="flagged"] > *:not(.tbr-note),
+[data-tbr="flagged"],
 [data-tbr-quote="flagged"] {
   outline: 1px dashed rgba(234, 88, 12, 0.6);
   outline-offset: -2px;
@@ -41,6 +46,13 @@ html[data-tbr-hold="1"] [data-tbr="pending"] {
 [data-tbr-quote] > .tbr-note {
   border: 1px solid rgba(113, 118, 123, 0.35);
   border-radius: 14px;
+}
+
+/* In the current app the note sits in the post itself, which has its own padding. */
+[data-href][data-tbr] > .tbr-note,
+[data-navigation-stop][data-tbr] > .tbr-note {
+  padding: 0;
+  border-bottom: 0;
 }
 
 .tbr-note-text {

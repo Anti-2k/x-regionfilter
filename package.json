@@ -1,6 +1,6 @@
 {
   "name": "regionfilter-for-x",
-  "version": "3.0.0",
+  "version": "1.1.1",
   "private": true,
   "description": "Firefox extension that unlists tweets by author region",
   "scripts": {

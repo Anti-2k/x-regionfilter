@@ -3,7 +3,7 @@
  * The only place X discloses where an account is based is the "About this
  * account" GraphQL query:
  *
- *   GET /i/api/graphql/<queryId>/AboutAccountQuery?variables={"screenName":"x"}
+ *   GET /i/api/graphql/<queryId>/AboutAccountQuery?variables={"screenName":"x",…}
  *   -> data.user_result_by_screen_name.result.about_profile
  *        .account_based_in   "United States"            (may be absent)
  *        .source             "United States App Store"  (how they connect)
@@ -26,8 +26,12 @@
   var OP = 'AboutAccountQuery';
   // X's public web-client token, the same one its own bundle sends.
   var BEARER = 'AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
-  var queryId = 'TzOG2twZEfhr9KmClvVVqA';
-  var OP_URL = /\/i\/api\/graphql\/([A-Za-z0-9_-]+)\/AboutAccountQuery\b/;
+  var queryId = 'DKYmDejxjofl1MTJnJgFfQ';
+  // Sent along with screenName. X's Relay build declares feature switches as
+  // extra variables and answers 422 when one is missing; unknown ones are ignored.
+  var extraVars = { __relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider: true };
+  // X itself calls https://api.x.com/graphql/…; older builds used /i/api/graphql/….
+  var OP_URL = /\/graphql\/([A-Za-z0-9_-]+)\/AboutAccountQuery\b/;
 
   var nativeFetch = window.fetch;
 
@@ -68,11 +72,10 @@
     };
   }
 
-  function handleOf(url) {
+  function variablesOf(url) {
     try {
-      var v = JSON.parse(new URL(url, location.origin).searchParams.get('variables') || '{}');
-      return typeof v.screenName === 'string' ? v.screenName.toLowerCase() : null;
-    } catch (e) { return null; }
+      return JSON.parse(new URL(url, location.origin).searchParams.get('variables')) || {};
+    } catch (e) { return {}; }
   }
 
   /* ------------------------------------------- X's own About-page requests */
@@ -81,12 +84,14 @@
     var m = OP_URL.exec(url);
     if (!m) return;
     learnQueryId(m[1]);
-    var handle = handleOf(url);
-    if (handle && json) post({ type: 'result', handle: handle, info: parse(json), via: 'x' });
+    var vars = variablesOf(url);
+    Object.keys(vars).forEach(function (k) { if (k !== 'screenName') extraVars[k] = vars[k]; });
+    var handle = typeof vars.screenName === 'string' ? vars.screenName.toLowerCase() : null;
+    if (handle && json && json.data) post({ type: 'result', handle: handle, info: parse(json), via: 'x' });
   }
 
   window.fetch = function (input, init) {
-    var url = typeof input === 'string' ? input : (input && input.url) || '';
+    var url = String((input && input.url) || input || '');   // string, URL or Request
     var p = nativeFetch.apply(this, arguments);
     if (OP_URL.test(url)) {
       p.then(function (r) {
@@ -114,39 +119,80 @@
 
   /* ------------------------------------------------------ query id recovery */
 
-  // X rotates query ids on deploys. The current one lives in a lazy chunk
-  // whose name and hash are listed in the inline webpack runtime:
+  // X rotates query ids on deploys. The current one is in a lazy chunk, which
+  // is found by following the bundle from the page's own script tags:
+  //
+  //   entry-client-<hash>.js   names  startup-dynamic-<hash>.js  (the route table)
+  //   startup-dynamic          has    import(`./<hash>.js`) … (`/$username/about`)
+  //   that chunk               has    params:{id:`<queryId>`,metadata:{},name:`AboutAccountQuery`
+  //                                   … providedVariables:{<extra variable>:…}
+  //
+  // The app before it (webpack, responsive-web) listed chunk names inline:
   //   25823:"shared~bundle.UserAbout~loader.AboutAccount" ... 25823:"fa597f245541a6e3"
   //   -> https://abs.twimg.com/responsive-web/client-web/<name>.<hash>a.js
-  //   which contains  params:{id:"<queryId>",...,name:"AboutAccountQuery"
+  function text(url) {
+    return nativeFetch.call(window, url).then(function (r) { return r.ok ? r.text() : ''; }, function () { return ''; });
+  }
+
+  function webpackChunks() {
+    var urls = [];
+    var scripts = document.querySelectorAll('script:not([src])');
+    for (var i = 0; i < scripts.length; i++) {
+      var t = scripts[i].textContent || '';
+      var re = /(\d+):"([^"]*AboutAccount[^"]*)"/g, m;
+      while ((m = re.exec(t))) {
+        var h = new RegExp('[{,]' + m[1] + ':"([0-9a-f]{8,})"').exec(t);
+        if (h) urls.push('https://abs.twimg.com/responsive-web/client-web/' + m[2] + '.' + h[1] + 'a.js');
+      }
+    }
+    return urls;
+  }
+
+  function routeChunks() {
+    var el = document.querySelector('script[src*="/entry-client"], link[rel="modulepreload"][href*="/entry-client"]');
+    var entry = el && (el.src || el.href);
+    if (!entry) return Promise.resolve([]);
+    return text(entry).then(function (src) {
+      var m = /["'`]\.\/((?:assets\/)?startup-dynamic-[A-Za-z0-9_-]+\.js)["'`]/.exec(src);
+      if (!m) return [];
+      var routes = new URL(m[1], entry).href;
+      return text(routes).then(function (table) {
+        var at = table.search(/["'`]\/\$username\/about["'`]/);
+        if (at === -1) return [];
+        // The route's own imports come right before its path, nearest last.
+        var before = table.slice(Math.max(0, at - 1500), at);
+        var re = /import\(["'`](\.\/[A-Za-z0-9_-]+\.js)["'`]\)/g, urls = [], i;
+        while ((i = re.exec(before))) urls.unshift(new URL(i[1], routes).href);
+        return urls;
+      });
+    });
+  }
+
+  function queryIn(src) {
+    var m = /id:["'`]([A-Za-z0-9_-]+)["'`],metadata:\{[^}]*\},name:["'`]AboutAccountQuery["'`]/.exec(src) ||
+            /queryId:["'`]([A-Za-z0-9_-]+)["'`],operationName:["'`]AboutAccountQuery["'`]/.exec(src);
+    if (!m) return null;
+    var pv = /providedVariables:\{([^}]*)\}/.exec(src.substr(m.index, 1500));
+    return { id: m[1], vars: (pv && pv[1].match(/__relay_internal__pv__\w+/g)) || [] };
+  }
+
   var discovering = null;
   function discover() {
     if (discovering) return discovering;
-    discovering = new Promise(function (resolve) {
-      var urls = [];
-      var scripts = document.querySelectorAll('script:not([src])');
-      for (var i = 0; i < scripts.length; i++) {
-        var t = scripts[i].textContent || '';
-        var re = /(\d+):"([^"]*AboutAccount[^"]*)"/g, m;
-        while ((m = re.exec(t))) {
-          var h = new RegExp('[{,]' + m[1] + ':"([0-9a-f]{8,})"').exec(t);
-          if (h) urls.push('https://abs.twimg.com/responsive-web/client-web/' + m[2] + '.' + h[1] + 'a.js');
-        }
-      }
-      var next = function () {
+    discovering = routeChunks().then(function (urls) {
+      urls = urls.concat(webpackChunks());
+      function next() {
         var u = urls.shift();
-        if (!u) return resolve(null);
-        nativeFetch.call(window, u).then(function (r) { return r.text(); }).then(function (src) {
-          var m = /id:"([A-Za-z0-9_-]+)",metadata:\{[^}]*\},name:"AboutAccountQuery"/.exec(src) ||
-                  /queryId:"([A-Za-z0-9_-]+)",operationName:"AboutAccountQuery"/.exec(src);
-          if (m) resolve(m[1]); else next();
-        }, next);
-      };
-      next();
-    }).then(function (id) {
+        if (!u) return null;
+        return text(u).then(function (src) { return queryIn(src) || next(); });
+      }
+      return next();
+    }).then(function (q) {
       setTimeout(function () { discovering = null; }, 60000);
-      if (id) learnQueryId(id);
-      return id;
+      if (!q) return null;
+      q.vars.forEach(function (k) { if (!(k in extraVars)) extraVars[k] = true; });
+      learnQueryId(q.id);
+      return q.id;
     });
     return discovering;
   }
@@ -162,8 +208,9 @@
   }
 
   function request(handle) {
-    var url = '/i/api/graphql/' + queryId + '/' + OP + '?variables=' +
-      encodeURIComponent(JSON.stringify({ screenName: handle }));
+    var vars = { screenName: handle };
+    Object.keys(extraVars).forEach(function (k) { vars[k] = extraVars[k]; });
+    var url = '/i/api/graphql/' + queryId + '/' + OP + '?variables=' + encodeURIComponent(JSON.stringify(vars));
     return nativeFetch.call(window, url, {
       credentials: 'include',
       headers: {
@@ -184,7 +231,7 @@
         post({ type: 'result', handle: handle, error: 'rate', limit: limit });
         return;
       }
-      if ((r.status === 400 || r.status === 404) && !retried) {
+      if ((r.status === 400 || r.status === 404 || r.status === 422) && !retried) {
         return discover().then(function (id) {
           if (id) lookup(handle, true);
           else post({ type: 'result', handle: handle, error: 'http ' + r.status + ' (query id stale?)', limit: limit });

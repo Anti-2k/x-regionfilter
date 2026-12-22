@@ -208,10 +208,10 @@
 
   function pageContext() {
     var p = location.pathname;
-    if (/^\/(messages|settings|compose|i\/grok|i\/flow|login|logout)/.test(p)) return null;
+    if (/^\/(messages|settings|compose|i\/chat|i\/grok|i\/flow|login|logout)/.test(p)) return null;
     var st = /^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)/.exec(p);
     if (st) return { surface: 'replies', statusId: st[2] };
-    var prof = /^\/([A-Za-z0-9_]{1,15})(?:\/(?:with_replies|media|likes|highlights|articles|superfollows))?\/?$/.exec(p);
+    var prof = /^\/([A-Za-z0-9_]{1,15})(?:\/(?:all|with_replies|reposts|media|likes|highlights|articles|subs|superfollows))?\/?$/.exec(p);
     if (prof && !RESERVED.test(prof[1].toLowerCase())) return { surface: 'profile', profile: prof[1].toLowerCase() };
     return { surface: 'feeds' };
   }
@@ -222,6 +222,23 @@
   }
 
   /* ---------------------------------------------------------- extraction */
+
+  // X's current app has no test ids. A post is a role="article" and an account
+  // row (or a quoted post) a role="link", each with its target in data-href;
+  // parts of a post have ids ending in -author, -social and so on. The second
+  // half of each selector is the app before it, in case X still serves that.
+  var POST = '[role="article"][data-href*="/status/"], article[data-testid="tweet"]';
+  var PERSON = '[role="link"][data-href], [data-testid="UserCell"]';
+  var NAME = '[id$="-author"], [data-testid="User-Name"]';
+  var SOCIAL = '[id$="-social"], [data-testid="socialContext"]';
+  // The opened post has neither role nor data-href, nor ids on its parts.
+  var OPENED = '[data-navigation-stop][tabindex="-1"]:has(> article)';
+
+  // The element to hide. The old app has one entry per list cell; now a list
+  // row can hold a whole conversation, so it's the post or account row itself.
+  function hostOf(el) {
+    return el.closest('[data-testid="cellInnerDiv"]') || el;
+  }
 
   function handleFromHref(href) {
     var m = /^\/([A-Za-z0-9_]{1,15})(?:[/?#]|$)/.exec(href || '');
@@ -241,15 +258,15 @@
   }
 
   function quoteOf(article) {
-    var cands = article.querySelectorAll('div[role="link"]');
+    var cands = article.querySelectorAll('[role="link"]');
     for (var i = 0; i < cands.length; i++) {
-      if (cands[i].querySelector('[data-testid="User-Name"]')) return cands[i];
+      if (/\/status\//.test(cands[i].getAttribute('data-href')) || cands[i].querySelector(NAME)) return cands[i];
     }
     return null;
   }
 
   function reposterOf(article) {
-    var sc = article.querySelector('[data-testid="socialContext"]');
+    var sc = article.querySelector(SOCIAL);
     if (!sc) return null;
     var a = sc.closest('a[href^="/"]') || sc.querySelector('a[href^="/"]');
     var href = a && a.getAttribute('href');
@@ -259,15 +276,16 @@
 
   function describe(article, ctx) {
     var quote = quoteOf(article);
-    var names = article.querySelectorAll('[data-testid="User-Name"]');
-    var author = null;
+    var names = article.querySelectorAll(NAME);
+    var author = handleFromHref(article.getAttribute('data-href'));
     for (var i = 0; i < names.length && !author; i++) {
       if (!quote || !quote.contains(names[i])) author = handleIn(names[i]);
     }
+    if (!author && article.matches(OPENED)) author = handleIn(article);
     return {
       author: author,
       quote: quote,
-      quoted: quote ? handleIn(quote.querySelector('[data-testid="User-Name"]')) : null,
+      quoted: quote ? handleFromHref(quote.getAttribute('data-href')) || handleIn(quote.querySelector(NAME)) : null,
       reposter: reposterOf(article),
       focused: ctx.surface === 'replies' && isOpened(article, quote, ctx.statusId)
     };
@@ -288,11 +306,25 @@
 
   /* ----------------------------------------------------------- rendering */
 
-  function note(el, text, handle, why) {
+  // X sends some pages as ready-made HTML that React takes over afterwards. A
+  // node added before that makes React throw the post away and draw it again
+  // (attributes are fine), so notes wait for the __reactFiber$… key React puts
+  // on elements it has taken over. Should X rename it, they only come late.
+  var notesWaiting = false;
+  function takenOver(el) {
+    if (performance.now() > 15000) return true;
+    return Object.keys(el.wrappedJSObject || el).some(function (k) { return k.indexOf('__reactFiber') === 0; });
+  }
+
+  function note(el, text, handle, why, flag) {
     var n = el.querySelector(':scope > .tbr-note');
     if (!n) {
+      if (!takenOver(el)) { notesWaiting = true; return; }
       n = document.createElement('div');
-      n.className = 'tbr-note';
+      // The note sits inside a post X opens on click or Enter.
+      ['click', 'auxclick', 'keydown'].forEach(function (t) {
+        n.addEventListener(t, function (e) { e.stopPropagation(); });
+      });
       var span = document.createElement('span');
       span.className = 'tbr-note-text';
       var btn = document.createElement('button');
@@ -309,6 +341,7 @@
       n.appendChild(btn);
       el.appendChild(n);
     }
+    n.className = flag ? 'tbr-note tbr-note-flag' : 'tbr-note';
     n.setAttribute('data-handle', handle);
     n.firstChild.textContent = text;
     n.title = why || '';
@@ -331,8 +364,7 @@
     if (state === 'collapsed') {
       note(el, 'Hidden: @' + handle + (v.label ? ' · ' + v.label : ''), handle, v.why);
     } else if (state === 'flagged') {
-      note(el, 'Unclear location: @' + handle + (v.label ? ' · ' + v.label : ''), handle, v.why);
-      el.querySelector(':scope > .tbr-note').classList.add('tbr-note-flag');
+      note(el, 'Unclear location: @' + handle + (v.label ? ' · ' + v.label : ''), handle, v.why, true);
     } else {
       dropNote(el);
     }
@@ -359,7 +391,7 @@
   /* ------------------------------------------------------------ the pass */
 
   function processArticle(article, ctx) {
-    var cell = article.closest('[data-testid="cellInnerDiv"]') || article;
+    var cell = hostOf(article);
     var info = describe(article, ctx);
     if (!info.author) return;
     var w = settings.where;
@@ -402,11 +434,20 @@
     if (info.quote) markQuote(info.quote, null);
   }
 
-  function processUserCell(uc) {
-    var a = uc.querySelector('a[href^="/"]');
-    var h = a ? handleFromHref(a.getAttribute('href')) : null;
+  // Account an entry of a people list is for; null for quoted posts and other
+  // things that are links as a whole.
+  function personOf(row) {
+    var href = row.getAttribute('data-href');
+    if (href) return /^\/\w+$/.test(href) ? handleFromHref(href) : null;
+    var a = row.querySelector('a[href^="/"]');
+    return a ? handleFromHref(a.getAttribute('href')) : null;
+  }
+
+  function processPerson(row) {
+    var h = personOf(row);
     if (!h) return;
-    var cell = uc.closest('[data-testid="cellInnerDiv"]') || uc;
+    var cell = hostOf(row);
+    if (!settings.where.people) { mark(cell, 'ok'); return; }
     var v = verdictFor(h, cell);
     if (v.action === 'block') hide(cell, h, v);
     else if (v.action === 'flag') mark(cell, 'flagged', h, v);
@@ -415,17 +456,14 @@
 
   function sweep() {
     counts = { hidden: 0, flagged: 0, pending: 0, unresolved: 0 };
+    notesWaiting = false;
     var ctx = pageContext();
     if (!ctx || !active()) {
       resetMarks();
     } else {
-      var arts = document.querySelectorAll('article[data-testid="tweet"]');
-      for (var i = 0; i < arts.length; i++) processArticle(arts[i], ctx);
-      var cells = document.querySelectorAll('[data-testid="UserCell"]');
-      for (var j = 0; j < cells.length; j++) {
-        if (settings.where.people) processUserCell(cells[j]);
-        else mark(cells[j].closest('[data-testid="cellInnerDiv"]') || cells[j], 'ok');
-      }
+      document.querySelectorAll(ctx.surface === 'replies' ? POST + ', ' + OPENED : POST)
+        .forEach(function (p) { processArticle(p, ctx); });
+      document.querySelectorAll(PERSON).forEach(processPerson);
     }
     counts.unresolved = want.size + asking.size;
     if (counts.hidden !== lastBadge) {
@@ -433,7 +471,7 @@
       send({ type: 'badge', count: counts.hidden });
     }
     // Held entries need another look once their hold runs out.
-    if (counts.pending) setTimeout(schedule, 300);
+    if (counts.pending || notesWaiting) setTimeout(schedule, 300);
   }
   var lastBadge = -1;
 
@@ -487,8 +525,7 @@
 
   TBR.settings.get().then(function (s) {
     applySettings(s);
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
-    else start();
+    start();   // while the page is still loading: server-rendered posts paint early
   });
 
   TBR.settings.onChange(function (s) {

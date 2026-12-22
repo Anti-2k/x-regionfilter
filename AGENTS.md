@@ -41,7 +41,8 @@ X shows where an account is based only on its "About this account" page,
 which is backed by one GraphQL query:
 
 ```
-GET /i/api/graphql/<queryId>/AboutAccountQuery?variables={"screenName":"name"}
+GET /i/api/graphql/<queryId>/AboutAccountQuery?variables={"screenName":"name",
+    "__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider":true}
 headers: authorization: Bearer <public web token>, x-csrf-token: <ct0 cookie>,
          x-twitter-auth-type: OAuth2Session, x-twitter-active-user: yes
 -> data.user_result_by_screen_name.result            (__typename "User")
@@ -50,8 +51,13 @@ headers: authorization: Bearer <public web token>, x-csrf-token: <ct0 cookie>,
      .about_profile.location_accurate  false when X suspects a VPN/proxy
 ```
 
-Verified live 2026-10-01 (queryId `TzOG2twZEfhr9KmClvVVqA`). No
-`x-client-transaction-id` is needed. Timeline payloads carry only the
+Verified live 2026-12-23 (queryId `DKYmDejxjofl1MTJnJgFfQ`; the older
+`TzOG2twZEfhr9KmClvVVqA` still answered too). No `x-client-transaction-id` is
+needed. The `__relay_internal__pv__…` variable is a Relay "provided variable":
+leaving out one the query declares gives a 422, extra ones are ignored.
+X's own client calls `https://api.x.com/graphql/…`; `/i/api/graphql/…` still
+works and is same-origin, so the rate-limit headers stay readable.
+Timeline payloads carry only the
 free-text profile location (`user.location.location`); they do **not**
 include `about_profile`, so every author must be looked up individually.
 
@@ -60,16 +66,19 @@ include `about_profile`, so every author must be looked up individually.
 About-page requests count against the same budget.
 
 **Query id rotation.** X changes query ids on deploys. `page.js` learns the
-current id from X's own requests, and on a 400/404 recovers it from the lazy
-chunk: the inline webpack runtime maps `<chunkId>:"shared~bundle.UserAbout~loader.AboutAccount"`
-and `<chunkId>:"<hash>"`; the file is
-`https://abs.twimg.com/responsive-web/client-web/<name>.<hash>a.js` and
-contains `params:{id:"<queryId>",metadata:{},name:"AboutAccountQuery"`. If
-the "about" feature moves to a differently named chunk, update the regex in
-`discover()`.
+current id (and extra variables) from X's own requests, and on a 400/404/422
+`discover()` follows the bundle from the page's script tags:
+`entry-client-<hash>.js` names `startup-dynamic-<hash>.js` (the route table);
+there, the `import("./<hash>.js")` calls just before `"/$username/about"` are
+the About page's chunks; one contains
+`params:{id:"<queryId>",metadata:{},name:"AboutAccountQuery",…,providedVariables:{…}}`.
+Strings in the bundle are backtick-quoted. Only the id is stored; learned
+variables last as long as the page.
 
-Logged-out pages run a different app (`abs.twimg.com/x-web/…`); logged-in
-pages still use `responsive-web`. The extension only matters logged in.
+**X's web app was replaced in December 2026** (`abs.twimg.com/x-web/…`: Vite,
+Relay, no `data-testid`s), logged in as well as out. The extension still
+carries the selectors and chunk lookup for the old one (`responsive-web`), which
+can't be tested any more; drop them once nobody gets it.
 
 ## Architecture
 
@@ -90,8 +99,8 @@ time.
 
 ### One author, start to finish
 
-1. `content.js` `sweep()` walks `article[data-testid="tweet"]` and
-   `[data-testid="UserCell"]`; `describe()` pulls author, quoted author,
+1. `content.js` `sweep()` walks posts and account rows (selectors below);
+   `describe()` pulls author, quoted author,
    reposter, and whether this is the opened post.
 2. `verdictFor(handle)`: allowlist → override → known record → otherwise
    `need()`: batched `get` to background (40 ms). With a sync database
@@ -178,18 +187,27 @@ Cyprus is added to Europe so blocking Europe fully covers the EU.
 
 ## DOM selectors (src/content.js)
 
-| Purpose | Selector / rule |
-| --- | --- |
-| entry container | `[data-testid="cellInnerDiv"]` |
-| post | `article[data-testid="tweet"]` |
-| author | first `[data-testid="User-Name"]` not inside the quote |
-| quoted post | `div[role="link"]` containing a `User-Name` |
-| repost header | `[data-testid="socialContext"]` inside an `a[href="/name"]`; "Pinned" uses the same testid with no link |
-| account row | `[data-testid="UserCell"]` |
-| opened post | `article[tabindex="-1"]`, or its own timestamp link ends in the URL's status id (links inside a quote ignored) |
+| Purpose | Current app | Old app |
+| --- | --- | --- |
+| post | `[role="article"][data-href*="/status/"]` | `article[data-testid="tweet"]` |
+| author | first part of the post's `data-href`, else `[id$="-author"]` | first `[data-testid="User-Name"]` not in the quote |
+| quoted post | `[role="link"][data-href*="/status/"]` in the post | `[role="link"]` containing a `User-Name` |
+| repost header | `[id$="-social"]` with an `a[href="/name"]`; "Pinned" has no link | `[data-testid="socialContext"]` |
+| account row | `[role="link"][data-href="/name"]` | `[data-testid="UserCell"]` |
+| opened post | `[data-navigation-stop][tabindex="-1"]:has(> article)`; no role, `data-href` or part ids | `tabindex="-1"`, or its timestamp links to the URL's id |
+| what gets hidden | the post or row itself | `[data-testid="cellInnerDiv"]` |
 
-All verified live 2026-10-01. Note X now gives the opened post a timestamp
-link too, so the old "no `/status/` time link" rule no longer works.
+Current-app column verified live 2026-12-23. Things to know about it:
+
+- One list row (`li[data-index]`) can hold several posts (a conversation on a
+  "Replies" tab, "Suggested for you"), so never hide the row.
+- The list is virtualised and ignores a row that measures 0 high, leaving its
+  old space open. `styles.css` keeps emptied rows 1px high.
+- Profiles and status pages arrive server-rendered. Attributes may be set at any
+  time, but adding a node before React has taken the element over makes React
+  redraw it, so `note()` waits for `takenOver()`.
+- The note sits inside the post, which X opens on click or Enter; it stops
+  those events.
 
 The pass is idempotent: `sweep()` re-evaluates every visible entry and only
 writes attributes that changed, so it can run on every mutation. It runs on
@@ -227,8 +245,10 @@ web-ext run --firefox-profile <dev profile> --keep-profile-changes
 
 What to look at: Home (placeholders mode makes hits visible), a status page
 (opened post stays, replies filter), a profile (own posts stay), Following
-tab reposts, `/i/connect_people` (account rows), opening an About page
-(should cache that account without spending a lookup), the options page
+tab reposts, `/i/connect_people` (account rows), going to an About page by
+clicking through a profile (should cache that account without a second lookup;
+loaded directly it's server-rendered and there is nothing to read), hiding
+without placeholders while scrolling (no gaps), the options page
 Status box (budget, cache counts, locations seen).
 
 Lookups are scarce. Use fixed locations (`@name = Country`) to exercise the
@@ -249,6 +269,12 @@ web-ext build                 # -> web-ext-artifacts/
 2. Bump `version` in **both** `manifest.json` and `package.json`.
 3. `bun run sign:nix` (unlisted; downloads the `.xpi`).
 4. Install via `about:addons` → gear → Install Add-on From File.
+
+**Version numbers were restarted on 2026-12-23.** The releases first published
+as 2.0.0 and 3.0.0 are now 1.0.0 and 1.1.0 on GitHub (same commits, same signed
+files, so those still show their old number in Firefox), and anything older was
+removed. AMO keeps every number it has seen: 1.0.0 to 1.0.3, 2.0.0 and 3.0.0
+can't be signed again, so skip them when the numbering gets there.
 
 `gecko.strict_min_version` must stay ≥ 140.0 and `gecko_android` ≥ 142.0
 for `data_collection_permissions`; `world: "MAIN"` content scripts need ≥ 128.
